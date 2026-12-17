@@ -1,27 +1,34 @@
 package com.example.ui.screens
 
-import android.annotation.SuppressLint
-import android.view.ViewGroup
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.compose.ui.viewinterop.AndroidView
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import rikka.shizuku.Shizuku
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -2231,14 +2238,65 @@ fun ModemThermalsCard(state: CellularInfo) {
 
 @Composable
 fun ShizukuAdbSetupCard() {
+    val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     var copiedStep by remember { mutableStateOf<Int?>(null) }
 
-    val adbCommands = listOf(
-        "adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/files/start.sh",
-        "adb tcpip 5555",
-        "adb shell pm grant com.example android.permission.WRITE_SECURE_SETTINGS"
-    )
+    fun queryBinderRunning(): Boolean = try {
+        Shizuku.pingBinder()
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun queryPermissionGranted(running: Boolean): Boolean = if (!running) {
+        false
+    } else {
+        try {
+            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    var shizukuBinderRunning by remember { mutableStateOf(queryBinderRunning()) }
+    var shizukuPermissionGranted by remember { mutableStateOf(queryPermissionGranted(shizukuBinderRunning)) }
+
+    DisposableEffect(Unit) {
+        val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+            shizukuBinderRunning = true
+            shizukuPermissionGranted = queryPermissionGranted(true)
+        }
+        val binderDeadListener = Shizuku.OnBinderDeadListener {
+            shizukuBinderRunning = false
+            shizukuPermissionGranted = false
+        }
+        val permissionResultListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+            shizukuPermissionGranted = grantResult == PackageManager.PERMISSION_GRANTED
+        }
+        try {
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
+            Shizuku.addRequestPermissionResultListener(permissionResultListener)
+        } catch (_: Throwable) {
+        }
+        onDispose {
+            try {
+                Shizuku.removeBinderReceivedListener(binderReceivedListener)
+                Shizuku.removeBinderDeadListener(binderDeadListener)
+                Shizuku.removeRequestPermissionResultListener(permissionResultListener)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    val packageId = context.packageName
+    val adbCommands = remember(packageId) {
+        listOf(
+            "adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/files/start.sh",
+            "adb tcpip 5555",
+            "adb shell pm grant $packageId android.permission.WRITE_SECURE_SETTINGS"
+        )
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -2250,7 +2308,7 @@ fun ShizukuAdbSetupCard() {
             Text(
                 "ROOTLESS SHIZUKU / ADB TELEMETRY TWEAKER ENGINE",
                 style = MaterialTheme.typography.titleSmall,
-                color = TechGreen,
+                color = techGreenColor(),
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.sp
             )
@@ -2261,6 +2319,79 @@ fun ShizukuAdbSetupCard() {
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
             )
 
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Live Shizuku Binder & Authorization Status Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(cardSecondaryBgColor(), RoundedCornerShape(10.dp))
+                    .border(
+                        1.dp,
+                        if (shizukuPermissionGranted) techGreenColor().copy(alpha = 0.35f)
+                        else if (shizukuBinderRunning) techBlueColor().copy(alpha = 0.35f)
+                        else cardDividerColor(),
+                        RoundedCornerShape(10.dp)
+                    )
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            shizukuPermissionGranted -> "SHIZUKU AUTHORIZED"
+                            shizukuBinderRunning -> "SHIZUKU BINDER DETECTED"
+                            else -> "SHIZUKU SERVICE INACTIVE"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            shizukuPermissionGranted -> techGreenColor()
+                            shizukuBinderRunning -> techBlueColor()
+                            else -> techOrangeColor()
+                        }
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = when {
+                            shizukuPermissionGranted -> "Ready for privileged modem & IMS queries."
+                            shizukuBinderRunning -> "Tap Authorize to register in Shizuku Manager."
+                            else -> "Start Shizuku first, then tap Refresh or Authorize."
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val running = queryBinderRunning()
+                        shizukuBinderRunning = running
+                        if (running) {
+                            val granted = queryPermissionGranted(true)
+                            shizukuPermissionGranted = granted
+                            if (!granted) {
+                                try {
+                                    Shizuku.requestPermission(1001)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        } else {
+                            shizukuPermissionGranted = false
+                        }
+                    },
+                    modifier = Modifier.testTag("shizuku_authorize_btn"),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = if (shizukuBinderRunning && !shizukuPermissionGranted) "Authorize" else if (shizukuPermissionGranted) "Verified" else "Detect",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
             // Step 1
@@ -2270,7 +2401,7 @@ fun ShizukuAdbSetupCard() {
                     .background(cardSecondaryBgColor(), RoundedCornerShape(8.dp))
                     .padding(12.dp)
             ) {
-                Text("STEP 1: Download Shizuku Manager", fontSize = 11.sp, color = TechGreen, fontWeight = FontWeight.Bold)
+                Text("STEP 1: Download Shizuku Manager", fontSize = 11.sp, color = techGreenColor(), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text("Deploy Shizuku directly from the Google Play Store on your Pixel device. It operates as an internal wireless debugging bridge.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
             }
@@ -2284,7 +2415,7 @@ fun ShizukuAdbSetupCard() {
                     .background(cardSecondaryBgColor(), RoundedCornerShape(8.dp))
                     .padding(12.dp)
             ) {
-                Text("STEP 2: Enable Developer Options & Wireless Debugging", fontSize = 11.sp, color = TechGreen, fontWeight = FontWeight.Bold)
+                Text("STEP 2: Enable Developer Options & Wireless Debugging", fontSize = 11.sp, color = techGreenColor(), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text("Go to Pixels Settings -> About Phone -> tap 'Build Number' 7 times. Then navigate to System -> Developer Options -> Toggle on both Wireless Debugging and USB Debugging.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
             }
@@ -2298,7 +2429,7 @@ fun ShizukuAdbSetupCard() {
                     .background(cardSecondaryBgColor(), RoundedCornerShape(8.dp))
                     .padding(12.dp)
             ) {
-                Text("STEP 3: Start Shizuku Service", fontSize = 11.sp, color = TechGreen, fontWeight = FontWeight.Bold)
+                Text("STEP 3: Start Shizuku Service", fontSize = 11.sp, color = techGreenColor(), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text("If using a computer, launch Shizuku by opening standard Terminal/CMD prompts on your PC and sending the adb commands below:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
                 
@@ -2318,21 +2449,23 @@ fun ShizukuAdbSetupCard() {
                             cmd,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = TechBlue,
+                            color = techBlueColor(),
                             modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = if (copiedStep == index) Icons.Default.Check else Icons.Default.Share,
-                            contentDescription = "Copy",
-                            tint = if (copiedStep == index) TechGreen else Color.LightGray,
-                            modifier = Modifier
-                                .size(16.dp)
-                                .clickable {
-                                    clipboardManager.setText(AnnotatedString(cmd))
-                                    copiedStep = index
-                                }
-                        )
+                        IconButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(cmd))
+                                copiedStep = index
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (copiedStep == index) Icons.Default.Check else Icons.Default.Share,
+                                contentDescription = "Copy command",
+                                tint = if (copiedStep == index) techGreenColor() else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                     if (index < adbCommands.size - 1) {
                         Spacer(modifier = Modifier.height(6.dp))
@@ -2349,9 +2482,9 @@ fun ShizukuAdbSetupCard() {
                     .background(cardSecondaryBgColor(), RoundedCornerShape(8.dp))
                     .padding(12.dp)
             ) {
-                Text("STEP 4: Grant Permission within Carrier Probe", fontSize = 11.sp, color = TechGreen, fontWeight = FontWeight.Bold)
+                Text("STEP 4: Grant Permission within Carrier Probe", fontSize = 11.sp, color = techGreenColor(), fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text("Finally, reopen Shizuku Manager -> select 'Authorized Applications' -> Grant Carrier Probe permission. Toggling FORCE IMS OVERRIDE will now inject actual Pixel configs in real-time bypass!", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
+                Text("Finally, tap Authorize above or reopen Shizuku Manager -> select 'Authorized Applications' -> Grant Carrier Probe permission. Toggling FORCE IMS OVERRIDE will now inject actual Pixel configs in real-time bypass!", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
             }
         }
     }
@@ -2395,20 +2528,20 @@ fun CellTowerMapCard(state: CellularInfo, viewModel: SignalViewModel) {
                     )
                 }
                 IconButton(
-                    onClick = { isExpanded = !isExpanded },
-                    modifier = Modifier.size(24.dp)
+                    onClick = { isExpanded = !isExpanded }
                 ) {
                     Icon(
                         imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                         contentDescription = "Expand/Collapse Map",
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
             
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                "High-precision RF triangulation mapping estimated tower location (via timing advance distance and azimuth) alongside signal history logs.",
+                "High-precision RF triangulation mapping estimated tower location (CID: ${state.cellId}, LAC: ${state.lacTac}) alongside signal history logs.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
             )
@@ -2419,10 +2552,10 @@ fun CellTowerMapCard(state: CellularInfo, viewModel: SignalViewModel) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(300.dp)
+                        .height(320.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (isDark) Color.Black.copy(alpha = 0.4f) else Color(0xFFF1F5F8))
-                        .border(BorderStroke(1.dp, if (isDark) TechBlue.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)), RoundedCornerShape(12.dp))
+                        .background(if (isDark) Color(0xFF0D1216) else Color(0xFFF1F5F8))
+                        .border(BorderStroke(1.dp, if (isDark) TechBlue.copy(alpha = 0.25f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)), RoundedCornerShape(12.dp))
                 ) {
                     InteractiveCellMap(state = state, logs = logs, isDark = isDark)
                 }
@@ -2435,7 +2568,7 @@ fun CellTowerMapCard(state: CellularInfo, viewModel: SignalViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column {
-                        Text("DEVICE GPS POSITION", fontSize = 10.sp, color = TechGreen, fontWeight = FontWeight.Bold)
+                        Text("DEVICE GPS POSITION", fontSize = 10.sp, color = techGreenColor(), fontWeight = FontWeight.Bold)
                         Text(
                             String.format(Locale.US, "%.5f, %.5f", state.latitude, state.longitude),
                             style = MaterialTheme.typography.bodySmall,
@@ -2444,7 +2577,7 @@ fun CellTowerMapCard(state: CellularInfo, viewModel: SignalViewModel) {
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text("ESTIMATED CELL SITE", fontSize = 10.sp, color = TechBlue, fontWeight = FontWeight.Bold)
+                        Text("ESTIMATED CELL SITE", fontSize = 10.sp, color = techBlueColor(), fontWeight = FontWeight.Bold)
                         Text(
                             String.format(Locale.US, "%.5f, %.5f", state.towerLatitude, state.towerLongitude),
                             style = MaterialTheme.typography.bodySmall,
@@ -2458,139 +2591,340 @@ fun CellTowerMapCard(state: CellularInfo, viewModel: SignalViewModel) {
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+private enum class MapSelection {
+    NONE,
+    TOWER,
+    DEVICE
+}
+
 @Composable
 fun InteractiveCellMap(state: CellularInfo, logs: List<SignalLog>, isDark: Boolean) {
-    val historicalMarkersHtml = remember(logs) {
-        val sb = StringBuilder()
-        logs.take(20).forEachIndexed { index, log ->
-            if (log.latitude != 0.0 && log.longitude != 0.0) {
-                val logColor = when (log.signalQuality) {
-                    "Excellent" -> "#00ff66"
-                    "Good" -> "#00f0ff"
-                    "Fair" -> "#ff9900"
-                    else -> "#ff3333"
+    var zoomScale by remember { mutableStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var selectedLog by remember { mutableStateOf<SignalLog?>(null) }
+    var activeSelection by remember { mutableStateOf(MapSelection.TOWER) }
+
+    val primaryBlue = techBlueColor()
+    val primaryGreen = techGreenColor()
+    val primaryOrange = techOrangeColor()
+    val primaryRed = techRedColor()
+
+    val recentLogs = remember(logs) {
+        logs.take(20).filter { it.latitude != 0.0 && it.longitude != 0.0 }
+    }
+
+    // Center viewport on midpoint between device and tower so both are clearly framed
+    val centerLat = (state.latitude + state.towerLatitude) / 2.0
+    val centerLng = (state.longitude + state.towerLongitude) / 2.0
+
+    // Base span in degrees; adapts automatically to distance between device and tower
+    val deltaLat = kotlin.math.abs(state.latitude - state.towerLatitude)
+    val deltaLng = kotlin.math.abs(state.longitude - state.towerLongitude)
+    val baseLatSpan = kotlin.math.max(0.008, kotlin.math.max(deltaLat, deltaLng) * 2.4)
+
+    val gridColor = if (isDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.07f)
+    val roadColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.11f)
+    val badgeBg = if (isDark) Color(0xEE12191F) else Color(0xEEFFFFFF)
+    val badgeBorder = if (isDark) TechBlue.copy(alpha = 0.45f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    val textOnBadge = if (isDark) Color.White else Color(0xFF191C1D)
+
+    fun latLngToScreen(lat: Double, lng: Double, width: Float, height: Float): Offset {
+        val pixelsPerDegree = (kotlin.math.min(width, height) / baseLatSpan.toFloat()) * zoomScale
+        val cosLat = cos(centerLat * PI / 180.0).coerceAtLeast(0.2)
+        val dx = ((lng - centerLng) * cosLat * pixelsPerDegree).toFloat()
+        val dy = (-(lat - centerLat) * pixelsPerDegree).toFloat()
+        return Offset(
+            x = width / 2f + panOffset.x + dx,
+            y = height / 2f + panOffset.y + dy
+        )
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        zoomScale = (zoomScale * zoom).coerceIn(0.45f, 4.5f)
+                        panOffset = Offset(
+                            x = (panOffset.x + pan.x).coerceIn(-600f, 600f),
+                            y = (panOffset.y + pan.y).coerceIn(-600f, 600f)
+                        )
+                    }
                 }
-                val formatter = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                val formattedTime = formatter.format(Date(log.timestamp))
-                sb.append("""
-                    L.circle([${log.latitude}, ${log.longitude}], {
-                        color: '$logColor',
-                        fillColor: '$logColor',
-                        fillOpacity: 0.6,
-                        radius: 8
-                    }).addTo(map).bindPopup("<b>Log Entry #${index + 1}</b><br>Strength: ${log.signalStrengthDbm} dBm<br>Accuracy: ${log.signalQuality}<br>Time: $formattedTime");
-                """.trimIndent())
+                .pointerInput(state, recentLogs, zoomScale, panOffset) {
+                    detectTapGestures { tapOffset ->
+                        val w = size.width.toFloat()
+                        val h = size.height.toFloat()
+                        val towerPos = latLngToScreen(state.towerLatitude, state.towerLongitude, w, h)
+                        val devicePos = latLngToScreen(state.latitude, state.longitude, w, h)
+
+                        val hitRadius = 42f
+                        when {
+                            hypot(tapOffset.x - towerPos.x, tapOffset.y - towerPos.y) <= hitRadius -> {
+                                activeSelection = MapSelection.TOWER
+                                selectedLog = null
+                            }
+                            hypot(tapOffset.x - devicePos.x, tapOffset.y - devicePos.y) <= hitRadius -> {
+                                activeSelection = MapSelection.DEVICE
+                                selectedLog = null
+                            }
+                            else -> {
+                                val hitLog = recentLogs.firstOrNull { log ->
+                                    val logPos = latLngToScreen(log.latitude, log.longitude, w, h)
+                                    hypot(tapOffset.x - logPos.x, tapOffset.y - logPos.y) <= 32f
+                                }
+                                if (hitLog != null) {
+                                    selectedLog = hitLog
+                                    activeSelection = MapSelection.NONE
+                                } else {
+                                    selectedLog = null
+                                    activeSelection = MapSelection.NONE
+                                }
+                            }
+                        }
+                    }
+                }
+        ) {
+            val w = size.width
+            val h = size.height
+
+            // 1. Tactical coordinate grid
+            val step = 48f * (zoomScale.coerceIn(0.8f, 1.5f))
+            val startX = ((panOffset.x % step) + step) % step
+            val startY = ((panOffset.y % step) + step) % step
+            var gx = startX
+            while (gx < w) {
+                drawLine(gridColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
+                gx += step
+            }
+            var gy = startY
+            while (gy < h) {
+                drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
+                gy += step
+            }
+
+            // Subtle diagonal vector grid lines for geographic context
+            drawLine(roadColor, Offset(0f, h * 0.28f + panOffset.y * 0.4f), Offset(w, h * 0.72f + panOffset.y * 0.4f), strokeWidth = 1.5f)
+            drawLine(roadColor, Offset(w * 0.22f + panOffset.x * 0.4f, 0f), Offset(w * 0.78f + panOffset.x * 0.4f, h), strokeWidth = 1.5f)
+
+            val devicePos = latLngToScreen(state.latitude, state.longitude, w, h)
+            val towerPos = latLngToScreen(state.towerLatitude, state.towerLongitude, w, h)
+
+            // 2. Historical signal log pins
+            recentLogs.forEach { log ->
+                val logPos = latLngToScreen(log.latitude, log.longitude, w, h)
+                val logColor = when (log.signalQuality) {
+                    "Excellent" -> primaryGreen
+                    "Good" -> primaryBlue
+                    "Fair" -> primaryOrange
+                    else -> primaryRed
+                }
+                val isSelected = selectedLog?.id == log.id
+                drawCircle(
+                    color = logColor.copy(alpha = if (isSelected) 0.4f else 0.22f),
+                    radius = if (isSelected) 18f else 12f,
+                    center = logPos
+                )
+                drawCircle(
+                    color = logColor,
+                    radius = if (isSelected) 8f else 5.5f,
+                    center = logPos
+                )
+            }
+
+            // 3. Tower coverage rings & directional beam cone toward device
+            val dx = devicePos.x - towerPos.x
+            val dy = devicePos.y - towerPos.y
+            val distPx = hypot(dx, dy).coerceAtLeast(36f)
+            val angleDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+
+            // Tower RF sector arc
+            drawArc(
+                color = primaryBlue.copy(alpha = 0.12f),
+                startAngle = angleDeg - 28f,
+                sweepAngle = 56f,
+                useCenter = true,
+                topLeft = Offset(towerPos.x - distPx * 1.15f, towerPos.y - distPx * 1.15f),
+                size = androidx.compose.ui.geometry.Size(distPx * 2.3f, distPx * 2.3f)
+            )
+            drawCircle(
+                color = primaryBlue.copy(alpha = 0.16f),
+                radius = 48f * zoomScale.coerceIn(0.7f, 1.8f),
+                center = towerPos,
+                style = Stroke(width = 1.5f)
+            )
+
+            // 4. Dashed RF signal link line between Device and Tower
+            drawLine(
+                color = primaryBlue.copy(alpha = 0.85f),
+                start = devicePos,
+                end = towerPos,
+                strokeWidth = 3f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+            )
+
+            // 5. Device GPS accuracy circle & pin
+            drawCircle(
+                color = primaryGreen.copy(alpha = 0.14f),
+                radius = 36f * zoomScale.coerceIn(0.75f, 1.6f),
+                center = devicePos
+            )
+            drawCircle(
+                color = primaryGreen.copy(alpha = 0.45f),
+                radius = 36f * zoomScale.coerceIn(0.75f, 1.6f),
+                center = devicePos,
+                style = Stroke(width = 1.5f)
+            )
+            drawCircle(color = Color.White, radius = 11f, center = devicePos)
+            drawCircle(color = primaryGreen, radius = 8f, center = devicePos)
+
+            // 6. Cell tower antenna marker (triangle + pulsing outer halo)
+            drawCircle(
+                color = primaryBlue.copy(alpha = 0.25f),
+                radius = 22f,
+                center = towerPos
+            )
+            val towerPath = Path().apply {
+                moveTo(towerPos.x, towerPos.y - 14f)
+                lineTo(towerPos.x - 11f, towerPos.y + 10f)
+                lineTo(towerPos.x + 11f, towerPos.y + 10f)
+                close()
+            }
+            drawPath(path = towerPath, color = primaryBlue)
+            drawCircle(color = Color.White, radius = 4f, center = Offset(towerPos.x, towerPos.y - 14f))
+        }
+
+        // Top-left active site / selection callout chip
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(10.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = badgeBg,
+            border = BorderStroke(1.dp, badgeBorder)
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                when {
+                    selectedLog != null -> {
+                        val log = selectedLog!!
+                        val timeText = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(log.timestamp))
+                        Text("LOGGED SAMPLE ($timeText)", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = primaryGreen)
+                        Text(
+                            "${log.signalStrengthDbm} dBm (${log.signalQuality}) • CID ${log.cellId}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textOnBadge
+                        )
+                    }
+                    activeSelection == MapSelection.DEVICE -> {
+                        Text("DEVICE PROBE", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = primaryGreen)
+                        Text(
+                            "${state.dbmStrength} dBm • ${state.qualityRating} (${state.networkType})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textOnBadge
+                        )
+                    }
+                    else -> {
+                        Text("SERVING CELL SITE", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = primaryBlue)
+                        Text(
+                            "CID ${state.cellId} • LAC ${state.lacTac} • ~${state.towerDistanceMeters.roundToInt()}m",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = textOnBadge
+                        )
+                    }
+                }
             }
         }
-        sb.toString()
-    }
 
-    val userLat = state.latitude
-    val userLng = state.longitude
-    val towerLat = state.towerLatitude
-    val towerLng = state.towerLongitude
-    val cellId = state.cellId
-    val lacTac = state.lacTac
-    val networkType = state.networkType
-    val dbm = state.dbmStrength
-    val quality = state.qualityRating
-
-    val html = remember(userLat, userLng, towerLat, towerLng, cellId, lacTac, networkType, dbm, quality, historicalMarkersHtml, isDark) {
-        val bgColor = if (isDark) "#0d1216" else "#f1f5f8"
-        val textColor = if (isDark) "#ffffff" else "#191c1d"
-        val popupBg = if (isDark) "#12191f" else "#ffffff"
-        val popupBorderColor = if (isDark) "#00f0ff" else "#006978"
-        val mapTileUrl = if (isDark) "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png" else "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
-        val polylineColor = if (isDark) "#00f0ff" else "#006978"
-
-        """
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-            <link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" />
-            <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
-            <style>
-                body { padding: 0; margin: 0; background-color: $bgColor; color: $textColor; font-family: monospace; }
-                html, body, #map { height: 100%; width: 100vw; }
-                .leaflet-popup-content-wrapper, .leaflet-popup-tip {
-                    background: $popupBg;
-                    color: $textColor;
-                    border: 1px solid $popupBorderColor;
-                    box-shadow: 0 0 10px rgba(0,240,255,0.3);
-                    border-radius: 8px;
+        // Top-right Zoom & Recenter Controls (48dp touch targets)
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = badgeBg,
+                border = BorderStroke(1.dp, badgeBorder)
+            ) {
+                Column {
+                    IconButton(
+                        onClick = { zoomScale = (zoomScale * 1.3f).coerceAtMost(4.5f) }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Zoom in map",
+                            tint = primaryBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Divider(color = badgeBorder, modifier = Modifier.width(32.dp).align(Alignment.CenterHorizontally))
+                    IconButton(
+                        onClick = { zoomScale = (zoomScale / 1.3f).coerceAtLeast(0.45f) }
+                    ) {
+                        Text(
+                            text = "−",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryBlue
+                        )
+                    }
+                    Divider(color = badgeBorder, modifier = Modifier.width(32.dp).align(Alignment.CenterHorizontally))
+                    IconButton(
+                        onClick = {
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                            activeSelection = MapSelection.TOWER
+                            selectedLog = null
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Recenter map",
+                            tint = primaryBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
-            </style>
-        </head>
-        <body>
-            <div id="map"></div>
-            <script>
-                var map = L.map('map', { attributionControl: false }).setView([$userLat, $userLng], 14);
-                
-                L.tileLayer('$mapTileUrl', {
-                    maxZoom: 18
-                }).addTo(map);
-
-                var towerIcon = L.divIcon({
-                    html: '<div style="font-size: 24px; position: absolute; transform: translate(-30%, -30%); text-shadow: 0 0 4px $popupBorderColor, 0 0 10px $popupBorderColor;">📡</div>',
-                    className: 'custom-icon',
-                    iconSize: [30, 30]
-                });
-                
-                var userIcon = L.divIcon({
-                    html: '<div style="width: 14px; height: 14px; border-radius: 50%; background-color: #00ff66; border: 3px solid #ffffff; box-shadow: 0 0 8px #00ff66, 0 0 20px #00ff66; position: absolute; transform: translate(-10%, -10%);"></div>',
-                    className: 'custom-icon',
-                    iconSize: [20, 20]
-                });
-
-                L.marker([$towerLat, $towerLng], {icon: towerIcon}).addTo(map)
-                    .bindPopup("<b>Serving Cell Tower</b><br>ID: $cellId<br>LAC: $lacTac<br>Type: $networkType");
-                    
-                L.marker([$userLat, $userLng], {icon: userIcon}).addTo(map)
-                    .bindPopup("<b>Signal Probe Device</b><br>Strength: $dbm dBm<br>Accuracy: $quality");
-
-                L.circle([$userLat, $userLng], {
-                    color: '#00ff66',
-                    fillColor: '#00ff66',
-                    fillOpacity: 0.1,
-                    radius: 80
-                }).addTo(map);
-
-                L.polyline([[$userLat, $userLng], [$towerLat, $towerLng]], {
-                    color: '$polylineColor',
-                    weight: 3,
-                    opacity: 0.7,
-                    dashArray: '5, 8'
-                }).addTo(map);
-
-                $historicalMarkersHtml
-            </script>
-        </body>
-        </html>
-        """.trimIndent()
-    }
-
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                webViewClient = WebViewClient()
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.useWideViewPort = true
-                settings.loadWithOverviewMode = true
-                loadDataWithBaseURL("https://appassets.androidplatform.net", html, "text/html", "UTF-8", null)
             }
-        },
-        update = { webView ->
-            webView.loadDataWithBaseURL("https://appassets.androidplatform.net", html, "text/html", "UTF-8", null)
-        },
-        modifier = Modifier.fillMaxSize()
-    )
+        }
+
+        // Bottom-left Legend Pill
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(10.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = badgeBg,
+            border = BorderStroke(1.dp, badgeBorder)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.size(8.dp).background(primaryBlue, CircleShape))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Tower", fontSize = 10.sp, color = textOnBadge, fontWeight = FontWeight.SemiBold)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.size(8.dp).background(primaryGreen, CircleShape))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Device", fontSize = 10.sp, color = textOnBadge, fontWeight = FontWeight.SemiBold)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.size(8.dp).background(primaryOrange, CircleShape))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Logs (${recentLogs.size})", fontSize = 10.sp, color = textOnBadge, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 }
 
 @Composable
