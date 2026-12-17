@@ -1,0 +1,6 @@
+{
+  "name": "Carrier Probe",
+  "description": "Real-time carrier signal strength analyzer, bands monitor, carrier aggregation tracker, cell diagnostic history, and non-rooted advanced engineering deep links.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
